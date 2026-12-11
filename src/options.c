@@ -7,6 +7,7 @@
 
 #include "syslog.h"
 #include "errors_events.h"
+#include "stdioX.h"										// xStdioGetMaxColX: console width for vOptionsShow
 
 #include <string.h>
 
@@ -170,13 +171,37 @@ int xOptionGetDefault(int ON) { return xOptionRead(&ioDefaults, ON); }
 
 // #################################### Option status reporting ####################################
 
+/* Layout (2026-12-10): the number of options per line follows the console width, xStdioGetMaxColX() of z-comp common
+ * stdioX - synced from the terminal at start (default 160), set per Telnet session by server-tnet, and set around a
+ * report by an application that knows its window (for example a web page). At most 8 per line, the layout before
+ * this change; a narrow window gets fewer, down to one. The cell is 17 characters as before, wider when a name is
+ * longer than 10 characters (before, such a name made the padding precision negative: 11 spaces were printed).
+ * Without colour (uSGR = sgrNONE) a non-default value is marked '*', because the red colour is then lost. */
+#define optSHOW_COLS_MAX			8
+#define optSHOW_CELL_MIN			17
+
 void vOptionsShow(report_t * psR) {
+	static const char caSpaces[] = "                                ";	// 32
 	const char * pcMess = ioBXmes;
+	int MaxLen = 0;
+	for (int Num = ioB1_BASE; Num < ioBXlast; ++Num) {	// longest option name
+		int L = strlen(pcMess);
+		if (L > MaxLen) MaxLen = L;
+		pcMess += L + 1;
+	}
+	bool bMark = (psR != NULL && psR->uSGR == sgrNONE);
+	int Cell = 4 + 2 + (bMark ? 1 : 0) + 1 + MaxLen;		// "nnn=" value(1-2 hex) [*] " " name: as before, the gap
+	if (Cell < optSHOW_CELL_MIN) Cell = optSHOW_CELL_MIN;	// comes from the 17 minimum (identical for names <= 10)
+	int Cols = xStdioGetMaxColX(NULL) / Cell;
+	if (Cols < 1) Cols = 1;
+	if (Cols > optSHOW_COLS_MAX) Cols = optSHOW_COLS_MAX;
+	pcMess = ioBXmes;
 	int Cur, Def, Col, Len, Idx = 0;
 	for (int Num = ioB1_BASE; Num < ioBXlast; ++Num) {
 		const char * pcForm = (Num == ioB1_BASE) ? "1" : (Num == ioB2_BASE) ? "2" : (Num == ioB3_BASE) ? "3" :
-							(Num == ioB4_BASE) ? strNL "4" : (Num == ioB8_BASE) ? "8" : NULL;
+							(Num == ioB4_BASE) ? "4" : (Num == ioB8_BASE) ? "8" : NULL;
 		if (pcForm) {									// first option of a width: header with the raw bytes
+			if (Idx) xReport(psR, strNL);				// end a part line first
 			opt_range_t sR;
 			xOptionSetupRange(&sNVSvars.ioBX, Num, &sR);
 			xReport(psR, "%C%s-Bit options:%C x%0llX" strNL, xpfCOL(colourFG_CYAN,0), pcForm, xpfCOL(attrRESET,0), xOptionLoad(&sR));
@@ -185,17 +210,19 @@ void vOptionsShow(report_t * psR) {
 		Cur = xOptionGet(Num);
 		Def = xOptionGetDefault(Num);
 		Col = (Cur == Def) ? xpfCOL(attrRESET,0) : xpfCOL(colourFG_RED,0);
-		xReport(psR, "%3d=%C%X %s%C", Num, Col, Cur, pcMess, xpfCOL(attrRESET,0));
+		bool bStar = bMark && Cur != Def;
+		xReport(psR, "%3d=%C%X%s %s%C", Num, Col, Cur, bStar ? "*" : "", pcMess, xpfCOL(attrRESET,0));
 		Len = strlen(pcMess);
-		if (Idx == 7) {
+		if (++Idx == Cols) {
 			xReport(psR, strNL);
 			Idx = 0;
-		} else {					// calculate # of space to pad with for next option
-			xReport(psR, "%.*s", 12 - Len - (Cur > 0x0F ? 2 : 1), "           ");
-			++Idx;
+		} else {										// pad to the cell; never a negative precision
+			int Pad = Cell - (4 + (Cur > 0x0F ? 2 : 1) + (bStar ? 1 : 0) + 1 + Len);
+			if (Pad > 0) xReport(psR, "%.*s", Pad > 32 ? 32 : Pad, caSpaces);
 		}
 		pcMess += Len + 1;			// adjust message pointer for message length and terminating NUL
 	}
+	if (Idx) xReport(psR, strNL);						// end the last part line before the next section
 	#if (optFULL)
 	xReport(psR, "%CNon-bit options:%C" strNL "%s", xpfSGR(0,0,colourFG_CYAN,0), xpfSGR(0,0,attrRESET,0), ioSXmes);
 	#else							// reduced sizing: the numbers move, ioSXmes (141..146) does not apply
